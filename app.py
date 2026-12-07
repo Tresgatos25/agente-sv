@@ -1,17 +1,14 @@
-import subprocess
-import sys
+import streamlit as st
 
-# Forzar instalación de librerías en Streamlit Cloud
-def instalar(paquete):
-    try:
-        __import__(paquete)
-    except ImportError:
-        subprocess.check_call([sys.executable, "-m", "pip", "install", paquete])
+st.set_page_config(page_title="AgenteSV", page_icon="🤖")
 
-instalar('beautifulsoup4')
-instalar('lxml')
-instalar('requests')
-instalar('pandas')
-instalar('python-docx')
+st.title("🤖 AgenteSV")
+st.write("¡Si ves esto, tu app funciona!")
 
-# --- FIN DEL TRUCO MÁGICO ---
+nombre = st.text_input("¿Cómo te llamas?")
+
+if st.button("Saludar"):
+    if nombre:
+        st.success(f"¡Hola {nombre}! Bienvenido a AgenteSV 🇸🇻")
+    else:
+        st.warning("Por favor escribe tu nombre")
