@@ -1,38 +1,45 @@
+# scraper.py - Versión Multi-Fuente
+
 import requests
 from bs4 import BeautifulSoup
 import time
 
-HEADERS = {
-    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-}
-
-def buscar_empleo(query, fuentes_seleccionadas):
-    resultados = []
-    query_url = query.lower().replace(" ", "-")
+class BuscadorEmpleoSV:
+    def __init__(self):
+        self.headers = {'User-Agent': 'Mozilla/5.0...'}
     
-    if "Computrabajo" in fuentes_seleccionadas:
+    def buscar_computrabajo(self, query):
+        # ... tu código actual ...
+        pass
+
+    def buscar_tecoloco(self, query):
+        url = f"https://www.tecoloco.com.sv/empleos-de-{query}"
         try:
-            url = f"https://sv.computrabajo.com/empleos-de-{query_url}"
-            response = requests.get(url, headers=HEADERS, timeout=10)
-            if response.status_code == 200:
-                soup = BeautifulSoup(response.text, 'lxml')
-                # Buscamos artículos genéricos de empleo
-                ofertas = soup.find_all('article') 
-                for oferta in ofertas[:5]: # Limitamos a 5 para probar
-                    titulo_elem = oferta.find('h2') or oferta.find('a')
-                    empresa_elem = oferta.find('span', class_='company') or oferta.find('a')
-                    
-                    if titulo_elem:
-                        resultados.append({
-                            "Puesto": titulo_elem.get_text(strip=True),
-                            "Empresa": empresa_elem.get_text(strip=True) if empresa_elem else "No especificado",
-                            "Ubicación": "El Salvador",
-                            "Fuente": "Computrabajo",
-                            "Salario": "A convenir",
-                            "Fecha": "Reciente"
-                        })
-            time.sleep(1)
-        except Exception as e:
-            print(f"Error Computrabajo: {e}")
+            resp = requests.get(url, headers=self.headers, timeout=10)
+            soup = BeautifulSoup(resp.text, 'lxml')
+            # Lógica específica para Tecoloco
+            # ... extraer datos ...
+            return resultados_tecoloco
+        except:
+            return []
+
+    def buscar_linkedin(self, query):
+        # LinkedIn es difícil de scrapear. 
+        # Opción: Usar su API oficial o Selenium/Playwright
+        pass
+
+    def buscar_bolsadetrabajo(self, query):
+        # Otra fuente local
+        pass
+
+    def buscar_todo(self, query, fuentes=['computrabajo', 'tecoloco']):
+        todos_resultados = []
+        
+        if 'computrabajo' in fuentes:
+            todos_resultados.extend(self.buscar_computrabajo(query))
             
-    return resultados
+        if 'tecoloco' in fuentes:
+            todos_resultados.extend(self.buscar_tecoloco(query))
+            
+        # Unificar y ordenar por fecha
+        return sorted(todos_resultados, key=lambda x: x.get('fecha', ''), reverse=True)
