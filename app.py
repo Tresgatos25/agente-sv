@@ -86,6 +86,11 @@ if st.button("🚀 INICIAR BÚSQUEDA", type="primary", use_container_width=True)
                     # Mostrar Tabla
                     df = pd.DataFrame(resultados)
                     st.dataframe(df, use_container_width=True)
+                    st.dataframe(df, use_container_width=True,
+                    column_config={
+                         "URL": st.column_config.LinkColumn("Ver Oferta") # Esto hace que la columna URL sea un botón clickeable
+                     }
+)
                     
                     # Generar Word
                     doc = Document()
