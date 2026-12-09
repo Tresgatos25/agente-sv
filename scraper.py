@@ -8,107 +8,138 @@ HEADERS = {
 }
 
 def limpiar_texto(texto):
-    """Elimina basura como 'Postulado', 'Vista', saltos de línea"""
     if not texto:
         return ""
-    # Elimina palabras molestas comunes en portales de empleo
-    texto = re.sub(r'Postulado|Vista|Aplicar|Ver oferta', '', texto, flags=re.IGNORECASE)
+    texto = re.sub(r'Postulado|Vista|Aplicar|Ver oferta|Nuevo', '', texto, flags=re.IGNORECASE)
     return texto.strip()
+
+def es_relevante(titulo, query):
+    """Filtra solo ofertas relacionadas con la búsqueda"""
+    titulo_lower = titulo.lower()
+    query_lower = query.lower()
+    palabras_query = query_lower.split()
+    
+    # Debe contener al menos una palabra de la búsqueda
+    return any(palabra in titulo_lower for palabra in palabras_query)
 
 def buscar_empleo(query, fuentes):
     resultados = []
     query_url = query.lower().replace(" ", "-")
     
-    # --- 1. COMPUTRABAJO ---
+    # --- COMPUTRABAJO ---
     if "Computrabajo" in fuentes:
         try:
-            url = f"https://sv.computrabajo.com/empleos-de-{query_url}"
-            response = requests.get(url, headers=HEADERS, timeout=10)
+            url_busqueda = f"https://sv.computrabajo.com/empleos-de-{query_url}"
+            response = requests.get(url_busqueda, headers=HEADERS, timeout=10)
             
             if response.status_code == 200:
                 soup = BeautifulSoup(response.text, 'lxml')
-                ofertas = soup.find_all('article') 
+                ofertas = soup.find_all('article')
                 
-                for oferta in ofertas[:5]:
+                for oferta in ofertas:
                     titulo_elem = oferta.find('h2')
-                    empresa_elem = oferta.find('span', class_='company') or oferta.find('a', class_='company')
+                    if not titulo_elem:
+                        continue
                     
-                    if titulo_elem:
-                        titulo_raw = titulo_elem.get_text()
-                        empresa_raw = empresa_elem.get_text() if empresa_elem else "No especificado"
+                    titulo = limpiar_texto(titulo_elem.get_text())
+                    
+                    # FILTRO: Solo si es relevante para la búsqueda
+                    if not es_relevante(titulo, query):
+                        continue
+                    
+                    # Empresa: buscar en múltiples selectores
+                    empresa = "No especificado"
+                    empresa_elem = (
+                        oferta.find('span', class_='company') or
+                        oferta.find('a', class_='company') or
+                        oferta.find('div', class_='iCompany') or
+                        oferta.find('span', class_='iCompany')
+                    )
+                    if empresa_elem:
+                        empresa = limpiar_texto(empresa_elem.get_text())
+                    
+                    # Link individual: buscar el href dentro de la tarjeta
+                    url_individual = url_busqueda
+                    link_elem = oferta.find('a', href=True)
+                    if link_elem:
+                        href = link_elem['href']
+                        if href.startswith('/'):
+                            url_individual = "https://sv.computrabajo.com" + href
+                        elif href.startswith('http'):
+                            url_individual = href
+                    
+                    # Ubicación
+                    ubicacion = "El Salvador"
+                    ubic_elem = oferta.find('span', class_='iLocation') or oferta.find('span', class_='location')
+                    if ubic_elem:
+                        ubicacion = limpiar_texto(ubic_elem.get_text())
+                    
+                    resultados.append({
+                        "Puesto": titulo,
+                        "Empresa": empresa,
+                        "Ubicación": ubicacion,
+                        "Fuente": "Computrabajo",
+                        "Salario": "A convenir",
+                        "Fecha": "Hoy",
+                        "URL": url_individual
+                    })
+                    
+                    if len(resultados) >= 5:
+                        break
                         
-                        resultados.append({
-                            "Puesto": limpiar_texto(titulo_raw),
-                            "Empresa": limpiar_texto(empresa_raw),
-                            "Ubicación": "El Salvador",
-                            "Fuente": "Computrabajo",
-                            "Salario": "A convenir",
-                            "Fecha": "Hoy",
-                            "URL": url
-                        })
-            time.sleep(1)
+                time.sleep(1)
         except Exception as e:
             print(f"Error Computrabajo: {e}")
 
-    # --- 2. TECOLOCO ---
+    # --- TECOLOCO ---
     if "Tecoloco" in fuentes:
         try:
-            # Tecoloco usa una estructura diferente
-            url = f"https://www.tecoloco.com.sv/empleos-de-{query_url}"
-            response = requests.get(url, headers=HEADERS, timeout=10)
+            url_busqueda = f"https://www.tecoloco.com.sv/empleos-de-{query_url}"
+            response = requests.get(url_busqueda, headers=HEADERS, timeout=10)
             
             if response.status_code == 200:
                 soup = BeautifulSoup(response.text, 'lxml')
-                # Tecoloco suele usar divs con clase job-card o similar
                 ofertas = soup.find_all('div', class_='job-card') or soup.find_all('article')
                 
-                for oferta in ofertas[:5]:
+                for oferta in ofertas:
                     titulo_elem = oferta.find('h2') or oferta.find('h3')
-                    empresa_elem = oferta.find('span', class_='company-name') or oferta.find('div', class_='company')
+                    if not titulo_elem:
+                        continue
                     
-                    if titulo_elem:
-                        resultados.append({
-                            "Puesto": limpiar_texto(titulo_elem.get_text()),
-                            "Empresa": limpiar_texto(empresa_elem.get_text() if empresa_elem else "No especificado"),
-                            "Ubicación": "El Salvador",
-                            "Fuente": "Tecoloco",
-                            "Salario": "No publicado",
-                            "Fecha": "Reciente",
-                            "URL": url
-                        })
-            time.sleep(1)
+                    titulo = limpiar_texto(titulo_elem.get_text())
+                    
+                    if not es_relevante(titulo, query):
+                        continue
+                    
+                    empresa = "No especificado"
+                    empresa_elem = oferta.find('span', class_='company-name') or oferta.find('div', class_='company')
+                    if empresa_elem:
+                        empresa = limpiar_texto(empresa_elem.get_text())
+                    
+                    url_individual = url_busqueda
+                    link_elem = oferta.find('a', href=True)
+                    if link_elem:
+                        href = link_elem['href']
+                        if href.startswith('/'):
+                            url_individual = "https://www.tecoloco.com.sv" + href
+                        elif href.startswith('http'):
+                            url_individual = href
+                    
+                    resultados.append({
+                        "Puesto": titulo,
+                        "Empresa": empresa,
+                        "Ubicación": "El Salvador",
+                        "Fuente": "Tecoloco",
+                        "Salario": "No publicado",
+                        "Fecha": "Reciente",
+                        "URL": url_individual
+                    })
+                    
+                    if len(resultados) >= 5:
+                        break
+                        
+                time.sleep(1)
         except Exception as e:
             print(f"Error Tecoloco: {e}")
-
-    # --- 3. EMPLEOS.GOB.SV (Gobierno) ---
-    if "Empleos.gob.sv" in fuentes:
-        try:
-            # Este portal a veces requiere búsqueda por API o formulario, 
-            # pero intentaremos la URL directa de búsqueda si existe
-            url = f"https://www.empleos.gob.sv/busqueda?q={query.replace(' ', '+')}"
-            response = requests.get(url, headers=HEADERS, timeout=10)
-            
-            if response.status_code == 200:
-                soup = BeautifulSoup(response.text, 'lxml')
-                # Ajustar selectores según la estructura real del sitio
-                ofertas = soup.find_all('div', class_='vacante') or soup.find_all('article')
-                
-                for oferta in ofertas[:5]:
-                    titulo_elem = oferta.find('h3') or oferta.find('a')
-                    inst_elem = oferta.find('span', class_='institucion') 
-                    
-                    if titulo_elem:
-                        resultados.append({
-                            "Puesto": limpiar_texto(titulo_elem.get_text()),
-                            "Empresa": limpiar_texto(inst_elem.get_text() if inst_elem else "Institución Pública"),
-                            "Ubicación": "El Salvador",
-                            "Fuente": "Empleos.gob.sv",
-                            "Salario": "Según ley",
-                            "Fecha": "Hoy",
-                            "URL": url
-                        })
-            time.sleep(1)
-        except Exception as e:
-            print(f"Error Empleos.gob.sv: {e}")
 
     return resultados
