@@ -59,28 +59,44 @@ PORTALES = {
         "ubicacion": "div[class*='location'], span[class*='location']",
     },
 }
-
-
 def respaldo_web(puesto: str, dominio: str, nombre: str) -> list[dict]:
     resultados = []
+    palabras_basura = [
+        "qué es", "que es", "curso", "funciones", "colombia",
+        "sena", "tecnología en", "salario", "cómo ser", "blog"
+    ]
+
     try:
-        query = f'site:{dominio} "{puesto}"'
+        query = f'site:{dominio} "{puesto}" -blog -curso'
         with DDGS() as ddgs:
-            for r in ddgs.text(query, max_results=6):
-                href = r.get("href", "")
-                if not href:
+            for r in ddgs.text(query, region="sv-es", max_results=12):
+                href = r.get("href", "").lower()
+                titulo_raw = r.get("title", "")
+                titulo_limpio = titulo_raw.split("|")[0].split("-")[0].strip()
+
+                if not href or (".sv" not in href and "sv." not in href):
                     continue
+                if any(palabra in titulo_limpio.lower() for palabra in palabras_basura):
+                    continue
+                if len(titulo_limpio) < 8 or "empleos en tecoloco" in titulo_limpio.lower():
+                    continue
+
                 resultados.append({
-                    "Puesto": r.get("title", "").split("|")[0].split("-")[0].strip() or puesto,
+                    "Puesto": titulo_limpio,
                     "Empresa": f"Ver en {nombre}",
                     "Ubicación": "El Salvador",
                     "Fuente": nombre,
                     "Método": "Respaldo web",
-                    "Enlace": href,
+                    "Enlace": r.get("href", ""),
                 })
+
+                if len(resultados) >= 6:
+                    break
     except Exception:
         pass
     return resultados
+
+
 
 
 def raspar_portal(nombre: str, puesto: str) -> tuple[str, list[dict]]:
