@@ -1,0 +1,20 @@
+{
+  "actualizado_en": "2026-12-15T02:23:37.340429+00:00",
+  "portales": {
+    "Tecoloco": {
+      "estado": "sin_acceso",
+      "metodo": "enlace_directo",
+      "ofertas": []
+    },
+    "BuscoJobs": {
+      "estado": "sin_acceso",
+      "metodo": "enlace_directo",
+      "ofertas": []
+    },
+    "Jooble SV": {
+      "estado": "sin_acceso",
+      "metodo": "enlace_directo",
+      "ofertas": []
+    }
+  }
+}
