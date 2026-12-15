@@ -1,14 +1,20 @@
-import streamlit as st
-import requests
-from bs4 import BeautifulSoup
-import pandas as pd
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import quote_plus
+from urllib.parse import quote_plus, unquote
+
+import pandas as pd
+import requests
+import streamlit as st
+from bs4 import BeautifulSoup
 
 try:
     from ddgs import DDGS
 except ImportError:
-    from duckduckgo_search import DDGS
+    try:
+        from duckduckgo_search import DDGS
+    except ImportError:
+        DDGS = None
 
 st.set_page_config(page_title="AgenteSV", page_icon="💼", layout="wide")
 
@@ -16,8 +22,9 @@ HEADERS = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
-        "Chrome/124.0.0.0 Safari/537.36"
+        "Chrome/126.0.0.0 Safari/537.36"
     ),
+    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "es-SV,es;q=0.9,en;q=0.8",
 }
 
@@ -35,7 +42,7 @@ PORTALES = {
         "url": lambda q: f"https://www.tecoloco.com.sv/empleos?Keywords={quote_plus(q)}",
         "dominio": "tecoloco.com.sv",
         "base": "https://www.tecoloco.com.sv",
-        "cards": "div.module-content div.job-result, tr.job-row, div.oferta, article",
+        "cards": "div.job-result, tr.job-row, div.oferta, article",
         "titulo": "h2 a, a.job-title, td.title a",
         "empresa": "span.company, div.company, td.company",
         "ubicacion": "span.location, div.location, td.location",
@@ -59,52 +66,124 @@ PORTALES = {
         "ubicacion": "div[class*='location'], span[class*='location']",
     },
 }
-def respaldo_web(puesto: str, dominio: str, nombre: str) -> list[dict]:
-    resultados = []
-    palabras_basura = [
-        "qué es", "que es", "curso", "funciones", "colombia",
-        "sena", "tecnología en", "salario", "cómo ser", "blog",
-        "trabajos, empleos en tecoloco"
-    ]
 
+PALABRAS_BASURA = (
+    "qué es",
+    "que es",
+    "curso",
+    "funciones",
+    "colombia",
+    "sena",
+    "tecnología en",
+    "salario",
+    "cómo ser",
+    "/blog",
+    "trabajos, empleos en tecoloco",
+)
+
+_BUSQUEDA_LOCK = threading.Lock()
+_ULTIMA_CONSULTA = 0.0
+
+
+def _limpiar_enlace_ddg(href: str) -> str:
+    if "uddg=" in href:
+        parte = href.split("uddg=", 1)[1].split("&", 1)[0]
+        return unquote(parte)
+    return href
+
+
+def _es_resultado_valido(titulo: str, enlace: str, dominio: str) -> bool:
+    enlace_low = (enlace or "").lower()
+    titulo_low = (titulo or "").lower()
+    if not enlace_low.startswith("http"):
+        return False
+    if dominio not in enlace_low and (dominio == "sv.jooble.org" and "jooble.org" not in enlace_low):
+        return False
+    if any(p in titulo_low or p in enlace_low for p in PALABRAS_BASURA):
+        return False
+    return len(titulo.strip()) >= 6
+
+
+def _buscar_ddg_html(query: str, dominio: str, nombre: str) -> list[dict]:
+    filas = []
     try:
-        # Consulta limpia sin region="sv-es" ni operadores negativos que bloquean DDGS
-        query = f"site:{dominio} {puesto}"
-        with DDGS() as ddgs:
-            for r in ddgs.text(query, max_results=10):
-                href = r.get("href", "")
-                href_lower = href.lower()
-                titulo_raw = r.get("title", "")
-                titulo_limpio = titulo_raw.split("|")[0].split("-")[0].strip()
-
-                # Verificar que pertenezca al dominio exacto (tecoloco.com.sv, buscojobs.com.sv, sv.jooble.org)
-                if dominio not in href_lower:
-                    continue
-
-                # Filtrar artículos informativos o títulos muy cortos
-                if any(palabra in titulo_limpio.lower() for palabra in palabras_basura):
-                    continue
-                if len(titulo_limpio) < 8:
-                    continue
-
-                resultados.append({
-                    "Puesto": titulo_limpio,
+        resp = requests.post(
+            "https://html.duckduckgo.com/html/",
+            data={"q": query, "kl": "es-es"},
+            headers=HEADERS,
+            timeout=12,
+        )
+        if resp.status_code != 200:
+            return filas
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for res in soup.select("div.result")[:12]:
+            a = res.select_one("a.result__a")
+            if not a:
+                continue
+            titulo = a.get_text(" ", strip=True).split("|")[0].split(" - ")[0].strip()
+            enlace = _limpiar_enlace_ddg(a.get("href", ""))
+            if not _es_resultado_valido(titulo, enlace, dominio):
+                continue
+            filas.append(
+                {
+                    "Puesto": titulo,
                     "Empresa": f"Ver en {nombre}",
                     "Ubicación": "El Salvador",
                     "Fuente": nombre,
-                    "Método": "Respaldo web",
-                    "Enlace": href,
-                })
-
-                if len(resultados) >= 6:
-                    break
+                    "Método": "Respaldo HTML",
+                    "Enlace": enlace,
+                }
+            )
+            if len(filas) >= 6:
+                break
     except Exception:
         pass
-    return resultados
-
-                
+    return filas
 
 
+def respaldo_web(puesto: str, dominio: str, nombre: str) -> list[dict]:
+    global _ULTIMA_CONSULTA
+    filas = []
+    query = f"site:{dominio} {puesto}"
+
+    with _BUSQUEDA_LOCK:
+        espera = 1.2 - (time.time() - _ULTIMA_CONSULTA)
+        if espera > 0:
+            time.sleep(espera)
+        _ULTIMA_CONSULTA = time.time()
+
+        if DDGS is not None:
+            try:
+                with DDGS() as ddgs:
+                    for r in ddgs.text(query, max_results=10):
+                        enlace = r.get("href", "")
+                        titulo = (
+                            r.get("title", "")
+                            .split("|")[0]
+                            .split(" - ")[0]
+                            .strip()
+                        )
+                        if not _es_resultado_valido(titulo, enlace, dominio):
+                            continue
+                        filas.append(
+                            {
+                                "Puesto": titulo,
+                                "Empresa": f"Ver en {nombre}",
+                                "Ubicación": "El Salvador",
+                                "Fuente": nombre,
+                                "Método": "Respaldo DDGS",
+                                "Enlace": enlace,
+                            }
+                        )
+                        if len(filas) >= 6:
+                            break
+            except Exception:
+                pass
+
+        if not filas:
+            filas = _buscar_ddg_html(query, dominio, nombre)
+
+    return filas
 
 
 def raspar_portal(nombre: str, puesto: str) -> tuple[str, list[dict]]:
@@ -124,25 +203,30 @@ def raspar_portal(nombre: str, puesto: str) -> tuple[str, list[dict]]:
                 u_el = item.select_one(cfg["ubicacion"])
                 href = t_el["href"].strip()
                 link = href if href.startswith("http") else f"{cfg['base']}{href}"
-                resultados.append({
-                    "Puesto": t_el.get_text(strip=True),
-                    "Empresa": e_el.get_text(strip=True) if e_el else "Confidencial",
-                    "Ubicación": u_el.get_text(strip=True) if u_el else "El Salvador",
-                    "Fuente": nombre,
-                    "Método": "Directo",
-                    "Enlace": link,
-                })
+                titulo = t_el.get_text(" ", strip=True)
+                if len(titulo) < 4:
+                    continue
+                resultados.append(
+                    {
+                        "Puesto": titulo,
+                        "Empresa": e_el.get_text(" ", strip=True) if e_el else "Confidencial",
+                        "Ubicación": u_el.get_text(" ", strip=True) if u_el else "El Salvador",
+                        "Fuente": nombre,
+                        "Método": "Directo",
+                        "Enlace": link,
+                    }
+                )
     except Exception:
         pass
 
     if not resultados:
         resultados = respaldo_web(puesto, cfg["dominio"], nombre)
-        metodo = "Respaldo web" if resultados else "Sin resultados"
+        metodo = resultados[0]["Método"] if resultados else "Sin resultados"
 
     return f"{nombre}: {len(resultados)} ({metodo})", resultados
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+@st.cache_data(ttl=900, show_spinner=False)
 def buscar_en_paralelo(puesto: str, fuentes: tuple[str, ...]) -> tuple[pd.DataFrame, list[str]]:
     filas = []
     estado = []
@@ -160,7 +244,7 @@ def buscar_en_paralelo(puesto: str, fuentes: tuple[str, ...]) -> tuple[pd.DataFr
     if not filas:
         return pd.DataFrame(), estado
 
-    df = pd.DataFrame(filas).drop_duplicates(subset=["Puesto", "Fuente"])
+    df = pd.DataFrame(filas).drop_duplicates(subset=["Enlace"])
     return df, estado
 
 
@@ -171,6 +255,9 @@ with st.sidebar:
         options=list(PORTALES.keys()),
         default=list(PORTALES.keys()),
     )
+    if st.button("🧹 Limpiar caché", use_container_width=True):
+        st.cache_data.clear()
+        st.rerun()
 
 st.markdown(
     """
@@ -190,7 +277,7 @@ if st.button("🚀 INICIAR BÚSQUEDA", use_container_width=True, type="primary")
     elif not fuentes:
         st.warning("Selecciona al menos una fuente en la barra lateral.")
     else:
-        with st.spinner("Consultando fuentes en paralelo..."):
+        with st.spinner("Consultando fuentes..."):
             df, estado = buscar_en_paralelo(puesto_buscado.strip(), tuple(fuentes))
 
         st.caption(" | ".join(sorted(estado)))
