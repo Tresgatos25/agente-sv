@@ -1,23 +1,17 @@
+import json
 import re
-import threading
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from urllib.parse import quote_plus, unquote, urlparse
+from pathlib import Path
+from urllib.parse import quote_plus
 
 import pandas as pd
 import requests
 import streamlit as st
 from bs4 import BeautifulSoup
 
-try:
-    from ddgs import DDGS
-except ImportError:
-    try:
-        from duckduckgo_search import DDGS
-    except ImportError:
-        DDGS = None
-
 st.set_page_config(page_title="AgenteSV", page_icon="💼", layout="wide")
+
+RUTA_EXTERNAS = Path("data/vacantes_externas.json")
 
 HEADERS = {
     "User-Agent": (
@@ -25,291 +19,111 @@ HEADERS = {
         "AppleWebKit/537.36 (KHTML, like Gecko) "
         "Chrome/126.0.0.0 Safari/537.36"
     ),
-    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "es-SV,es;q=0.9,en;q=0.8",
 }
 
-PORTALES = {
-    "Computrabajo": {
-        "url": lambda q: f"https://sv.computrabajo.com/trabajo-de-{quote_plus(q.strip().lower().replace(' ', '-'))}",
-        "hosts": ("sv.computrabajo.com",),
-        "base": "https://sv.computrabajo.com",
-        "cards": "article.box_offer",
-        "titulo": "h2 a.js-o-link, h2 a",
-        "empresa": "p.fs16 a, p.fs16",
-        "ubicacion": "p.fs16 span.mr10",
-    },
-    "Tecoloco": {
-        "url": lambda q: f"https://www.tecoloco.com.sv/empleos?Keywords={quote_plus(q)}",
-        "hosts": ("tecoloco.com.sv", "www.tecoloco.com.sv"),
-        "base": "https://www.tecoloco.com.sv",
-        "cards": "div.job-result, tr.job-row, div.oferta, article",
-        "titulo": "h2 a, a.job-title, td.title a",
-        "empresa": "span.company, div.company, td.company",
-        "ubicacion": "span.location, div.location, td.location",
-    },
-    "BuscoJobs": {
-        "url": lambda q: f"https://www.buscojobs.com.sv/ofertas-de-trabajo-de-{quote_plus(q.strip().lower().replace(' ', '-'))}",
-        "hosts": ("buscojobs.com.sv", "www.buscojobs.com.sv"),
-        "base": "https://www.buscojobs.com.sv",
-        "cards": "div.ListadoOfertas_oferta__item, article, div[class*='oferta']",
-        "titulo": "h2 a, h3 a, a[class*='titulo']",
-        "empresa": "span[class*='empresa'], div[class*='empresa']",
-        "ubicacion": "span[class*='ubicacion'], div[class*='lugar']",
-    },
-    "Jooble SV": {
-        "url": lambda q: f"https://sv.jooble.org/SearchResult?ukw={quote_plus(q)}",
-        "hosts": ("sv.jooble.org",),
-        "base": "https://sv.jooble.org",
-        "cards": "article, div[data-test-name='_jobCard']",
-        "titulo": "h2 a, a[class*='title']",
-        "empresa": "p[class*='company'], div[class*='company']",
-        "ubicacion": "div[class*='location'], span[class*='location']",
-    },
+ENLACES_BUSQUEDA = {
+    "Tecoloco": lambda q: f"https://www.tecoloco.com.sv/empleos?Keywords={quote_plus(q)}",
+    "BuscoJobs": lambda q: f"https://www.buscojobs.com.sv/ofertas-de-trabajo-de-{quote_plus(q.strip().lower().replace(' ', '-'))}",
+    "Jooble SV": lambda q: f"https://sv.jooble.org/SearchResult?ukw={quote_plus(q)}",
 }
 
-PALABRAS_BASURA = (
-    "qué es",
-    "que es",
-    "curso",
-    "funciones",
-    "colombia",
-    "sena",
-    "tecnología en",
-    "salario",
-    "cómo ser",
-    "/blog",
-    "trabajos, empleos en tecoloco",
-    "captcha",
-    "realgm",
-    "nba",
-    "knicks",
-    "nets",
-    "brunson",
-    "r/",
-    "reddit.com",
-)
 
-_BUSQUEDA_LOCK = threading.Lock()
-_ULTIMA_CONSULTA = 0.0
-
-
-def _normalizar_texto(texto: str) -> str:
-    return re.sub(r"\s+", " ", (texto or "").strip().lower())
-
-
-def _limpiar_enlace_ddg(href: str) -> str:
-    if "uddg=" in href:
-        parte = href.split("uddg=", 1)[1].split("&", 1)[0]
-        return unquote(parte)
-    return href
-
-
-def _host_coincide(enlace: str, hosts_validos: tuple[str, ...]) -> bool:
-    try:
-        host = (urlparse(enlace).netloc or "").lower()
-        if host.startswith("www."):
-            host_sin_www = host[4:]
-        else:
-            host_sin_www = host
-        return any(
-            host == h or host_sin_www == h.removeprefix("www.")
-            for h in hosts_validos
-        )
-    except Exception:
-        return False
-
-
-def _es_resultado_valido(titulo: str, enlace: str, hosts_validos: tuple[str, ...], puesto: str) -> bool:
-    enlace_limpio = (enlace or "").strip()
-    if not enlace_limpio.startswith(("http://", "https://")):
-        return False
-    if not _host_coincide(enlace_limpio, hosts_validos):
-        return False
-
-    titulo_low = _normalizar_texto(titulo)
-    enlace_low = enlace_limpio.lower()
-
-    if len(titulo_low) < 6:
-        return False
-    if any(p in titulo_low or p in enlace_low for p in PALABRAS_BASURA):
-        return False
-
-    tokens = [t for t in re.findall(r"[a-záéíóúñ]{3,}", puesto.lower()) if t not in {"de", "del", "en", "para", "por"}]
-    if tokens and not any(t in titulo_low or t in enlace_low for t in tokens):
-        return False
-
-    return True
-
-
-def _buscar_ddg_html(query: str, hosts_validos: tuple[str, ...], nombre: str, puesto: str) -> list[dict]:
-    filas = []
-    try:
-        resp = requests.post(
-            "https://html.duckduckgo.com/html/",
-            data={"q": query, "kl": "es-es"},
-            headers=HEADERS,
-            timeout=12,
-        )
-        if resp.status_code != 200:
-            return filas
-        soup = BeautifulSoup(resp.text, "html.parser")
-        for res in soup.select("div.result")[:15]:
-            a = res.select_one("a.result__a")
-            if not a:
-                continue
-            titulo = a.get_text(" ", strip=True).split("|")[0].split(" - ")[0].strip()
-            enlace = _limpiar_enlace_ddg(a.get("href", ""))
-            if not _es_resultado_valido(titulo, enlace, hosts_validos, puesto):
-                continue
-            filas.append(
-                {
-                    "Puesto": titulo,
-                    "Empresa": f"Ver en {nombre}",
-                    "Ubicación": "El Salvador",
-                    "Fuente": nombre,
-                    "Método": "Respaldo HTML",
-                    "Enlace": enlace,
-                }
-            )
-            if len(filas) >= 6:
-                break
-    except Exception:
-        pass
-    return filas
-
-
-def respaldo_web(puesto: str, hosts_validos: tuple[str, ...], nombre: str) -> list[dict]:
-    global _ULTIMA_CONSULTA
-    filas = []
-    dominio_principal = hosts_validos[0]
-    queries = (
-        f'site:{dominio_principal} "{puesto}"',
-        f"site:{dominio_principal} {puesto}",
-    )
-
-    with _BUSQUEDA_LOCK:
-        espera = 1.4 - (time.time() - _ULTIMA_CONSULTA)
-        if espera > 0:
-            time.sleep(espera)
-        _ULTIMA_CONSULTA = time.time()
-
-        for query in queries:
-            if DDGS is not None:
-                try:
-                    with DDGS() as ddgs:
-                        for r in ddgs.text(query, max_results=12):
-                            enlace = r.get("href", "")
-                            titulo = (
-                                r.get("title", "")
-                                .split("|")[0]
-                                .split(" - ")[0]
-                                .strip()
-                            )
-                            if not _es_resultado_valido(titulo, enlace, hosts_validos, puesto):
-                                continue
-                            filas.append(
-                                {
-                                    "Puesto": titulo,
-                                    "Empresa": f"Ver en {nombre}",
-                                    "Ubicación": "El Salvador",
-                                    "Fuente": nombre,
-                                    "Método": "Respaldo DDGS",
-                                    "Enlace": enlace,
-                                }
-                            )
-                            if len(filas) >= 6:
-                                break
-                except Exception:
-                    pass
-
-            if not filas:
-                filas = _buscar_ddg_html(query, hosts_validos, nombre, puesto)
-
-            if filas:
-                break
-
-    return filas
-
-
-def raspar_portal(nombre: str, puesto: str) -> tuple[str, list[dict]]:
-    cfg = PORTALES[nombre]
+def buscar_computrabajo(puesto: str) -> list[dict]:
+    slug = quote_plus(puesto.strip().lower().replace(" ", "-"))
+    url = f"https://sv.computrabajo.com/trabajo-de-{slug}"
     resultados = []
-    metodo = "Directo"
-
     try:
-        resp = requests.get(cfg["url"](puesto), headers=HEADERS, timeout=10)
-        if resp.status_code == 200:
-            soup = BeautifulSoup(resp.text, "html.parser")
-            for item in soup.select(cfg["cards"])[:12]:
-                t_el = item.select_one(cfg["titulo"])
-                if not t_el or not t_el.get("href"):
-                    continue
-                e_el = item.select_one(cfg["empresa"])
-                u_el = item.select_one(cfg["ubicacion"])
-                href = t_el["href"].strip()
-                link = href if href.startswith("http") else f"{cfg['base']}{href}"
-                titulo = re.sub(r"\s+", " ", t_el.get_text(" ", strip=True)).strip()
-                if len(titulo) < 4 or any(p in titulo.lower() for p in PALABRAS_BASURA):
-                    continue
-                resultados.append(
-                    {
-                        "Puesto": titulo,
-                        "Empresa": re.sub(r"\s+", " ", e_el.get_text(" ", strip=True)).strip() if e_el else "Confidencial",
-                        "Ubicación": re.sub(r"\s+", " ", u_el.get_text(" ", strip=True)).strip() if u_el else "El Salvador",
-                        "Fuente": nombre,
-                        "Método": "Directo",
-                        "Enlace": link,
-                    }
-                )
+        resp = requests.get(url, headers=HEADERS, timeout=10)
+        if resp.status_code != 200:
+            return resultados
+        soup = BeautifulSoup(resp.text, "html.parser")
+        for item in soup.select("article.box_offer")[:12]:
+            t_el = item.select_one("h2 a.js-o-link, h2 a")
+            if not t_el or not t_el.get("href"):
+                continue
+            e_el = item.select_one("p.fs16 a, p.fs16")
+            u_el = item.select_one("p.fs16 span.mr10")
+            href = t_el["href"].strip()
+            link = href if href.startswith("http") else f"https://sv.computrabajo.com{href}"
+            titulo = re.sub(r"\s+", " ", t_el.get_text(" ", strip=True)).strip()
+            if len(titulo) < 4:
+                continue
+            resultados.append({
+                "Puesto": titulo,
+                "Empresa": re.sub(r"\s+", " ", e_el.get_text(" ", strip=True)).strip() if e_el else "Confidencial",
+                "Ubicación": re.sub(r"\s+", " ", u_el.get_text(" ", strip=True)).strip() if u_el else "El Salvador",
+                "Fuente": "Computrabajo",
+                "Método": "Directo",
+                "Enlace": link,
+            })
     except Exception:
         pass
+    return resultados
 
-    if not resultados:
-        resultados = respaldo_web(puesto, cfg["hosts"], nombre)
-        metodo = resultados[0]["Método"] if resultados else "Sin resultados"
 
-    return f"{nombre}: {len(resultados)} ({metodo})", resultados
+def cargar_externas(puesto: str, fuentes_activas: tuple[str, ...]) -> tuple[list[dict], str | None, dict]:
+    if not RUTA_EXTERNAS.exists():
+        return [], None, {}
+    try:
+        data = json.loads(RUTA_EXTERNAS.read_text(encoding="utf-8"))
+    except Exception:
+        return [], None, {}
+
+    actualizado = data.get("actualizado_en")
+    portales = data.get("portales", {})
+    tokens = [t for t in re.findall(r"[a-záéíóúñ]{3,}", puesto.lower())]
+    filas = []
+
+    for nombre, info in portales.items():
+        if nombre not in fuentes_activas:
+            continue
+        for oferta in info.get("ofertas", []):
+            texto = f"{oferta.get('Puesto', '')} {oferta.get('Empresa', '')}".lower()
+            if not tokens or any(t in texto for t in tokens):
+                filas.append({
+                    "Puesto": oferta.get("Puesto", ""),
+                    "Empresa": oferta.get("Empresa", f"Ver en {nombre}"),
+                    "Ubicación": oferta.get("Ubicación", "El Salvador"),
+                    "Fuente": nombre,
+                    "Método": oferta.get("Método", "Action JSON"),
+                    "Enlace": oferta.get("Enlace", ""),
+                })
+
+    return filas, actualizado, portales
 
 
 @st.cache_data(ttl=900, show_spinner=False)
-def buscar_en_paralelo(puesto: str, fuentes: tuple[str, ...]) -> tuple[pd.DataFrame, list[str]]:
+def buscar_todo(puesto: str, fuentes: tuple[str, ...]) -> tuple[pd.DataFrame, str, str | None, dict]:
     filas = []
-    estado = []
+    estado_ct = "Computrabajo: 0"
 
-    with ThreadPoolExecutor(max_workers=max(1, len(fuentes))) as pool:
-        futuros = {pool.submit(raspar_portal, f, puesto): f for f in fuentes}
-        for fut in as_completed(futuros):
-            try:
-                resumen, datos = fut.result()
-                estado.append(resumen)
-                filas.extend(datos)
-            except Exception as e:
-                estado.append(f"{futuros[fut]}: error ({e})")
+    if "Computrabajo" in fuentes:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            fut = pool.submit(buscar_computrabajo, puesto)
+            for f in as_completed([fut]):
+                ct = f.result()
+                filas.extend(ct)
+                estado_ct = f"Computrabajo: {len(ct)} (Directo)"
+
+    externas, actualizado, estados_portales = cargar_externas(puesto, fuentes)
+    filas.extend(externas)
 
     if not filas:
-        return pd.DataFrame(), estado
+        return pd.DataFrame(), estado_ct, actualizado, estados_portales
 
     df = pd.DataFrame(filas)
-    df["_clave_enlace"] = df["Enlace"].map(lambda x: _normalizar_texto(x).rstrip("/"))
-    df["_clave_oferta"] = (
-        df["Fuente"].map(_normalizar_texto)
-        + "|"
-        + df["Puesto"].map(_normalizar_texto)
-        + "|"
-        + df["Empresa"].map(_normalizar_texto)
-    )
-    df = df.drop_duplicates(subset=["_clave_enlace"]).drop_duplicates(subset=["_clave_oferta"])
-    df = df.drop(columns=["_clave_enlace", "_clave_oferta"]).reset_index(drop=True)
-    return df, estado
+    df["_clave"] = df["Enlace"].fillna("").str.strip().str.rstrip("/").str.lower()
+    df = df.drop_duplicates(subset=["_clave"]).drop(columns=["_clave"]).reset_index(drop=True)
+    return df, estado_ct, actualizado, estados_portales
 
 
 with st.sidebar:
     st.header("⚙️ Configuración")
     fuentes = st.multiselect(
         "Fuentes a rastrear",
-        options=list(PORTALES.keys()),
-        default=list(PORTALES.keys()),
+        options=["Computrabajo", "Tecoloco", "BuscoJobs", "Jooble SV"],
+        default=["Computrabajo", "Tecoloco", "BuscoJobs", "Jooble SV"],
     )
     if st.button("🧹 Limpiar caché", use_container_width=True):
         st.cache_data.clear()
@@ -333,13 +147,21 @@ if st.button("🚀 INICIAR BÚSQUEDA", use_container_width=True, type="primary")
     elif not fuentes:
         st.warning("Selecciona al menos una fuente en la barra lateral.")
     else:
+        termino = puesto_buscado.strip()
         with st.spinner("Consultando fuentes..."):
-            df, estado = buscar_en_paralelo(puesto_buscado.strip(), tuple(fuentes))
+            df, estado_ct, actualizado, estados_portales = buscar_todo(termino, tuple(fuentes))
 
-        st.caption(" | ".join(sorted(estado)))
+        resumen_ext = [
+            f"{p}: {estados_portales.get(p, {}).get('estado', 'sin_json')}"
+            for p in fuentes
+            if p != "Computrabajo"
+        ]
+        st.caption(" | ".join([estado_ct] + resumen_ext))
+        if actualizado:
+            st.caption(f"Última actualización externa (Action): {actualizado}")
 
         if df.empty:
-            st.info("No se obtuvieron vacantes válidas. Prueba con otro término (por ejemplo, 'Regente' o 'Farmacia').")
+            st.info("No se obtuvieron vacantes en tabla para este término. Usa los accesos directos de abajo.")
         else:
             st.success(f"Se encontraron **{len(df)}** resultados.")
             st.dataframe(
@@ -350,3 +172,11 @@ if st.button("🚀 INICIAR BÚSQUEDA", use_container_width=True, type="primary")
                 use_container_width=True,
                 hide_index=True,
             )
+
+        externas_sel = [p for p in fuentes if p in ENLACES_BUSQUEDA]
+        if externas_sel:
+            st.subheader("🔗 Buscar directo en portales externos")
+            cols = st.columns(len(externas_sel))
+            for col, portal in zip(cols, externas_sel):
+                url = ENLACES_BUSQUEDA[portal](termino)
+                col.link_button(f"Abrir {portal}", url, use_container_width=True)
