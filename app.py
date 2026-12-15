@@ -63,22 +63,28 @@ def respaldo_web(puesto: str, dominio: str, nombre: str) -> list[dict]:
     resultados = []
     palabras_basura = [
         "qué es", "que es", "curso", "funciones", "colombia",
-        "sena", "tecnología en", "salario", "cómo ser", "blog"
+        "sena", "tecnología en", "salario", "cómo ser", "blog",
+        "trabajos, empleos en tecoloco"
     ]
 
     try:
-        query = f'site:{dominio} "{puesto}" -blog -curso'
+        # Consulta limpia sin region="sv-es" ni operadores negativos que bloquean DDGS
+        query = f"site:{dominio} {puesto}"
         with DDGS() as ddgs:
-            for r in ddgs.text(query, region="sv-es", max_results=12):
-                href = r.get("href", "").lower()
+            for r in ddgs.text(query, max_results=10):
+                href = r.get("href", "")
+                href_lower = href.lower()
                 titulo_raw = r.get("title", "")
                 titulo_limpio = titulo_raw.split("|")[0].split("-")[0].strip()
 
-                if not href or (".sv" not in href and "sv." not in href):
+                # Verificar que pertenezca al dominio exacto (tecoloco.com.sv, buscojobs.com.sv, sv.jooble.org)
+                if dominio not in href_lower:
                     continue
+
+                # Filtrar artículos informativos o títulos muy cortos
                 if any(palabra in titulo_limpio.lower() for palabra in palabras_basura):
                     continue
-                if len(titulo_limpio) < 8 or "empleos en tecoloco" in titulo_limpio.lower():
+                if len(titulo_limpio) < 8:
                     continue
 
                 resultados.append({
@@ -87,7 +93,7 @@ def respaldo_web(puesto: str, dominio: str, nombre: str) -> list[dict]:
                     "Ubicación": "El Salvador",
                     "Fuente": nombre,
                     "Método": "Respaldo web",
-                    "Enlace": r.get("href", ""),
+                    "Enlace": href,
                 })
 
                 if len(resultados) >= 6:
@@ -95,6 +101,8 @@ def respaldo_web(puesto: str, dominio: str, nombre: str) -> list[dict]:
     except Exception:
         pass
     return resultados
+
+                
 
 
 
